@@ -1,0 +1,7 @@
+# Versions this project was checked with on the dev machine (Python 3.14 used for the profile run).
+numpy==1.26.4
+scipy==1.13.1
+pandas==2.2.2
+matplotlib==3.9.2
+# optional: only for --data-format parquet
+# pyarrow
