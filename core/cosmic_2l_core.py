@@ -1,8 +1,10 @@
 """16-QAM, energy/dimension definitions and channel gains; pure in-memory functions."""
 from __future__ import annotations
+import config
 from dataclasses import dataclass, asdict, replace
 import numpy as np
 from scipy.special import erfc
+from constants import PI, DECIMAL_LOG_BASE, DB_POWER_FACTOR
 @dataclass(frozen=True)
 class SimulationConfig:
     name: str
@@ -17,8 +19,8 @@ class SimulationConfig:
     snr_mode: str = "total_received_snr"
     waveform_length: int | None = None
     target_energy_per_antenna: float | None = None
-    pinv_rcond: float = 1e-10
-    feasibility_tolerance: float = 1e-8
+    pinv_rcond: float = config.PSEUDOINVERSE_RCOND
+    feasibility_tolerance: float = config.FEASIBILITY_TOLERANCE
 
     @property
     def K(self) -> int:
@@ -34,11 +36,11 @@ class SimulationConfig:
 
     @property
     def bits_per_symbol(self) -> int:
-        return 4
+        return config.BITS_PER_SYMBOL
 
     @property
     def lag_count_per_pair(self) -> int:
-        return 2 * self.nonzero_lags
+        return config.BIDIRECTIONAL_LAG_MULTIPLIER * self.nonzero_lags
 
     @property
     def nominal_constraint_counts(self) -> list[int]:
@@ -57,7 +59,7 @@ class SimulationConfig:
     def parallel_dimensions(self) -> list[int]:
         return [
             self.key_dimension
-            if n == 0
+            if n == config.FIRST_ANTENNA_INDEX
             else self.cosmic_dimensions[n] - self.auxiliary_margin
             for n in range(self.n_antennas)
         ]
@@ -75,21 +77,21 @@ class SimulationConfig:
         return self.nominal_constraint_counts[-1] / self.key_dimension
 
     def validate(self) -> None:
-        if self.n_antennas < 2:
+        if self.n_antennas < config.MINIMUM_POSITIVE_ANTENNAS:
             raise ValueError("At least two antennas are required.")
-        if self.key_dimension <= 0 or self.nonzero_lags <= 0:
+        if self.key_dimension <= config.MINIMUM_POSITIVE_DIMENSION or self.nonzero_lags <= config.MINIMUM_POSITIVE_DIMENSION:
             raise ValueError("K_s and L must be positive.")
         if self.n_antennas * self.key_dimension > self.K:
             raise ValueError("N*K_s must not exceed K.")
-        if self.auxiliary_margin < 0:
+        if self.auxiliary_margin < config.MINIMUM_POSITIVE_DIMENSION:
             raise ValueError("Delta must be nonnegative.")
-        if min(self.cosmic_dimensions) <= 0:
-            raise ValueError("The 2L COSMIC dimension must stay positive.")
-        if min(self.parallel_dimensions) <= 0:
-            raise ValueError("The 2L parallel dimension must stay positive.")
-        if self.frames <= 0 or not self.snr_db:
+        if min(self.cosmic_dimensions) <= config.MINIMUM_POSITIVE_DIMENSION:
+            raise ValueError("The L-COSMIC dimension must stay positive.")
+        if min(self.parallel_dimensions) <= config.MINIMUM_POSITIVE_DIMENSION:
+            raise ValueError("The L parallel dimension must stay positive.")
+        if self.frames <= config.MINIMUM_POSITIVE_DIMENSION or not self.snr_db:
             raise ValueError("Frames and SNR values must be nonempty.")
-        if self.energy_per_antenna <= 0:
+        if self.energy_per_antenna <= config.MINIMUM_POSITIVE_DIMENSION:
             raise ValueError("Waveform energy must be positive.")
         if self.snr_mode not in {"total_received_snr", "ebn0"}:
             raise ValueError(
@@ -102,7 +104,7 @@ class SimulationConfig:
             {
                 "waveform_length_resolved": self.K,
                 "target_energy_per_antenna_resolved": self.energy_per_antenna,
-                "constraint_model": "bidirectional_2L",
+                "constraint_model": "bidirectional_L",
                 "nominal_constraint_counts": self.nominal_constraint_counts,
                 "cosmic_dimensions": self.cosmic_dimensions,
                 "parallel_dimensions": self.parallel_dimensions,
@@ -119,7 +121,7 @@ def complex_normal(
 ) -> np.ndarray:
     return (
         rng.standard_normal(shape) + 1j * rng.standard_normal(shape)
-    ) / np.sqrt(2.0)
+    ) / np.sqrt(config.COMPLEX_NORMALIZATION)
 
 
 def haar_unitary(rng: np.random.Generator, dimension: int) -> np.ndarray:
@@ -134,19 +136,21 @@ def haar_unitary(rng: np.random.Generator, dimension: int) -> np.ndarray:
 
 def qam16_modulate(bits: np.ndarray) -> np.ndarray:
     bits = np.asarray(bits, dtype=np.int8)
-    if bits.ndim != 2 or bits.shape[1] != 4:
-        raise ValueError("16-QAM bits must have shape (symbols, 4).")
-    indices_i = 2 * bits[:, 0] + bits[:, 1]
-    indices_q = 2 * bits[:, 2] + bits[:, 3]
-    levels = np.array([-3.0, -1.0, 3.0, 1.0])
-    return (levels[indices_i] + 1j * levels[indices_q]) / np.sqrt(10.0)
+    if bits.ndim != 2 or bits.shape[1] != config.QAM_BIT_COUNT:
+        raise ValueError(
+            f"{config.MODULATION_ORDER}-QAM bits must have shape "
+            f"(symbols, {config.QAM_BIT_COUNT}).")
+    indices_i = config.QAM_BIT_WEIGHTS[0] * bits[:, 0] + config.QAM_BIT_WEIGHTS[1] * bits[:, 1]
+    indices_q = config.QAM_BIT_WEIGHTS[0] * bits[:, 2] + config.QAM_BIT_WEIGHTS[1] * bits[:, 3]
+    levels = np.asarray(config.QAM_LEVELS_GRAY)
+    return (levels[indices_i] + 1j * levels[indices_q]) / np.sqrt(config.QAM_NORMALIZATION_ENERGY)
 
 
 def qam16_demodulate(symbols: np.ndarray) -> np.ndarray:
-    scaled = np.asarray(symbols) * np.sqrt(10.0)
-    levels = np.array([-3.0, -1.0, 1.0, 3.0])
+    scaled = np.asarray(symbols) * np.sqrt(config.QAM_NORMALIZATION_ENERGY)
+    levels = np.asarray(config.QAM_LEVELS_SORTED)
     level_bits = np.array(
-        [[0, 0], [0, 1], [1, 1], [1, 0]], dtype=np.int8
+        config.QAM_DEMAPPER_BITS, dtype=np.int8
     )
     indices_i = np.argmin(
         np.abs(scaled.real[:, None] - levels[None, :]), axis=1
@@ -163,16 +167,16 @@ def theoretical_ber_16qam(ebn0_db: np.ndarray) -> np.ndarray:
     The familiar first term alone is a nearest-neighbour approximation.  The
     two additional terms matter at the lowest Eb/N0 values in the paper plot.
     """
-    ebn0_linear = 10.0 ** (np.asarray(ebn0_db, dtype=float) / 10.0)
-    argument = np.sqrt(0.8 * ebn0_linear)
+    ebn0_linear = DECIMAL_LOG_BASE ** (np.asarray(ebn0_db, dtype=float) / DB_POWER_FACTOR)
+    argument = np.sqrt(config.QAM_AWGN_EB_RATIO * ebn0_linear)
 
     def q_function(value: np.ndarray) -> np.ndarray:
-        return 0.5 * erfc(value / np.sqrt(2.0))
+        return config.Q_FUNCTION_SCALE * erfc(value / np.sqrt(config.COMPLEX_NORMALIZATION))
 
     return (
-        0.75 * q_function(argument)
-        + 0.5 * q_function(3.0 * argument)
-        - 0.25 * q_function(5.0 * argument)
+        config.QAM_BER_COEFFICIENTS[0] * q_function(config.QAM_BER_ARGUMENT_MULTIPLIERS[0] * argument)
+        + config.QAM_BER_COEFFICIENTS[1] * q_function(config.QAM_BER_ARGUMENT_MULTIPLIERS[1] * argument)
+        + config.QAM_BER_COEFFICIENTS[2] * q_function(config.QAM_BER_ARGUMENT_MULTIPLIERS[2] * argument)
     )
 
 
@@ -181,7 +185,7 @@ def canonicalize_columns(matrix: np.ndarray) -> np.ndarray:
     for column in range(result.shape[1]):
         pivot = int(np.argmax(np.abs(result[:, column])))
         value = result[pivot, column]
-        if np.abs(value) > 0:
+        if np.abs(value) > config.NUMERICAL_ZERO:
             result[:, column] *= np.exp(-1j * np.angle(value))
     return result
 
@@ -193,10 +197,10 @@ def channel_gains(
         gains = np.ones(n_antennas, dtype=complex)
     elif profile in {"fixed_weak_first", "fixed_weak_last"}:
         power_db = np.zeros(n_antennas)
-        power_db[: min(2, n_antennas)] = [-12.0, -6.0][:n_antennas]
+        power_db[: min(len(config.CHANNEL_WEAK_POWER_DB), n_antennas)] = config.CHANNEL_WEAK_POWER_DB[:n_antennas]
         if profile == "fixed_weak_last":
             power_db = power_db[::-1]
-        gains = np.sqrt(10.0 ** (power_db / 10.0)).astype(complex)
+        gains = np.sqrt(DECIMAL_LOG_BASE ** (power_db / DB_POWER_FACTOR)).astype(complex)
     elif profile in {
         "rayleigh_random",
         "rayleigh_weak_first",
@@ -213,19 +217,24 @@ def channel_gains(
 
     # All profiles have the same total channel power.  This isolates imbalance
     # and decoding order from a trivial change in average received SNR.
-    gains = gains / np.sqrt(np.mean(np.abs(gains) ** 2))
+    gains = gains / np.sqrt(np.mean(np.abs(gains) ** config.CHANNEL_POWER_NORMALIZATION_EXPONENT))
     return gains
 
 
-def build_keys(config, rng):
+def build_keys(cfg, rng):
     """Same randomized unitary-DFT blocks, avoiding an unnecessary K-by-K allocation."""
-    row_phases=np.exp(2j*np.pi*rng.random(config.K))
-    column_phases=np.exp(2j*np.pi*rng.random(config.K))
-    permutation=rng.permutation(config.K)
-    rows=np.arange(config.K)[:,None]
+    row_phases=np.exp(config.BIDIRECTIONAL_LAG_MULTIPLIER*1j*PI*rng.random(cfg.K))
+    column_phases=np.exp(config.BIDIRECTIONAL_LAG_MULTIPLIER*1j*PI*rng.random(cfg.K))
+    permutation=rng.permutation(cfg.K)
+    rows=np.arange(cfg.K)[:,None]
     keys=[]
-    for n in range(config.n_antennas):
-        start=n*config.key_dimension;stop=start+config.key_dimension
-        block=np.exp(2j*np.pi*rows*permutation[None,start:stop]/config.K)/np.sqrt(config.K)
+    for n in range(cfg.n_antennas):
+        start=n*cfg.key_dimension;stop=start+cfg.key_dimension
+        # Memory-efficient: in-place operations to avoid temporary arrays
+        # Multiply as complex128 to allow in-place operations with 1j
+        block = np.multiply(rows, permutation[None, start:stop], dtype=np.complex128)
+        block *= (config.BIDIRECTIONAL_LAG_MULTIPLIER * 1j * PI / cfg.K)  # in-place
+        np.exp(block, out=block)  # in-place
+        block /= np.sqrt(cfg.K)  # in-place
         keys.append(row_phases[:,None]*block*column_phases[None,start:stop])
     return keys

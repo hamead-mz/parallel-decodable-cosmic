@@ -7,7 +7,7 @@ from common import setup, trial, run_parallel
 
 def _task(arg):
     p, delta, side, rep = arg
-    c, ops = setup(p['geometry'], p['frames'], 0, config.PILOT_SNR, side)
+    c, ops = setup(p['geometry'], p['frames'], config.DEFAULT_KEY_INDEX, config.PILOT_SNR, side)
     c = replace(c, auxiliary_margin=delta)
     print(f'pilot Delta={delta}, {side}L, start {rep}', flush=True)
     rr, ff, _, _ = trial(c, ops, rep, samples=p['samples'], steps=p['steps'], initialization='best')
@@ -16,7 +16,7 @@ def _task(arg):
 
 def compute(P, workers):
     p = P['pilot']
-    tasks = [(p, d, s, r) for d in p['deltas'] for s in (1, 2) for r in range(p['starts'])]
+    tasks = [(p, d, s, r) for d in p['deltas'] for s in config.SIDE_VALUES for r in range(p['starts'])]
     res = run_parallel(_task, tasks, workers, 'pilot')
     return dict(rows=pd.DataFrame([r for a, _ in res for r in a]),
                 frames=pd.DataFrame([r for _, b in res for r in b]))

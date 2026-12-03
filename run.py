@@ -64,7 +64,8 @@ def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument('--study', choices=['all', *STUDIES], default='all')
     p.add_argument('--quick', action='store_true', help='Reduced run; NOT the report protocol.')
-    p.add_argument('--workers', type=int, default=config.WORKERS, help='Worker processes (1 = serial).')
+    p.add_argument('--workers', type=int, default=config.WORKERS,
+                   help=f'Worker processes ({config.WORKER_MINIMUM} = serial).')
     p.add_argument('--output', type=Path, default=config.OUTPUT_DIR, help='Plot directory.')
     p.add_argument('--data', type=Path, default=config.DATA_DIR, help='Saved-data directory.')
     p.add_argument('--data-format', choices=['csv', 'parquet'], default=config.DATA_TABLE_FORMAT,
@@ -104,7 +105,7 @@ def main():
     else:
         profile = 'quick' if args.quick else 'full'
         P = config.PROFILES[profile]
-        workers = max(1, args.workers)
+        workers = max(config.WORKER_MINIMUM, args.workers)
         if args.quick:
             print('QUICK VALIDATION: reduced budget; not report estimates.', flush=True)
         print(f'workers={workers}', flush=True)
@@ -119,7 +120,7 @@ def main():
                 common.clear_checkpoints(s)
             if not args.compute_only:
                 _plot(s, data, args.output, P)
-    print(f'Completed in {time.time() - t0:.0f} s.', flush=True)
+    print(f'Completed in {time.time() - t0:.{config.ELAPSED_TIME_PRECISION}f} s.', flush=True)
 
 
 if __name__ == '__main__':

@@ -9,6 +9,7 @@ from concurrent.futures import ProcessPoolExecutor, as_completed
 from dataclasses import replace
 from functools import lru_cache
 import numpy as np
+from constants import PERCENT_CONVERSION_FACTOR
 from core.cosmic_2l_core import build_keys, qam16_modulate
 from core.ensemble_core import transmit
 from core.protocol import PairedConfig, rng, bases_for, train_bases, heldout, make_operators
@@ -27,12 +28,12 @@ def operators_for(keys, lags):
 
 
 def select_side(operators, side):
-    return operators if side == 2 else [block[:, ::2] for block in operators]
+    return operators if side == config.SIDE_VALUES[-1] else [block[:, ::config.BIDIRECTIONAL_LAG_MULTIPLIER] for block in operators]
 
 
-@lru_cache(maxsize=2)
+@lru_cache(maxsize=config.KEY_CACHE_SIZE)
 def _full_operators(geometry, frames, key, snr):
-    c = configuration(geometry, frames, 2, snr)
+    c = configuration(geometry, frames, config.SIDE_VALUES[-1], snr)
     keys = build_keys(c, rng(config.KEY_RNG_TAG, c.n_antennas, c.key_dimension, key))
     return c, operators_for(keys, c.nonzero_lags)
 
@@ -43,16 +44,23 @@ def setup(geometry, frames, key, snr, side):
     return replace(c, sides=side), select_side(full, side)
 
 
-def trial(c, operators, rep, key=0, samples=16, steps=12, block=0,
-          initialization='random', communication=True):
+def trial(c, operators, rep, key=config.DEFAULT_KEY_INDEX,
+          samples=config.DEFAULT_SAMPLE_COUNT, steps=config.DEFAULT_STEP_COUNT,
+          block=config.DEFAULT_TRAINING_BLOCK,
+          initialization='random', communication=True, candidate_methods=None):
     """One Native reference or a paired Random/Designed start; no file writes."""
-    if rep < 0:
+    if rep == config.NATIVE_REFERENCE_REPLICATE:
         methods = {'cosmic': None}
     else:
         initial = bases_for(c, rep)
-        designed, _ = train_bases(c, operators, initial, samples, steps, rep, key,
-                                  block, initialization)
-        methods = {'random': initial, 'designed': designed}
+        candidate_methods = tuple(candidate_methods or ('random', 'designed'))
+        methods = {}
+        if 'random' in candidate_methods:
+            methods['random'] = initial
+        if 'designed' in candidate_methods:
+            designed, _ = train_bases(c, operators, initial, samples, steps, rep, key,
+                                      block, initialization)
+            methods['designed'] = designed
     bits, noise, channels = heldout(c, key)
     rows, frames, antennas, streams = [], [], [], []
     for method, bases in methods.items():
@@ -63,9 +71,9 @@ def trial(c, operators, rep, key=0, samples=16, steps=12, block=0,
             data = [qam16_modulate(b[:r]) for b, r in zip(source, dimensions)]
             alpha, gamma, diagnostics = transmit(c, operators, bases, data, native)
             # Fail explicitly if the actual constraints or fixed-energy budget fail.
-            assert max(d['constraint_residual'] for d in diagnostics) < 1e-8
-            assert max(d['data_leakage'] for d in diagnostics) < 1e-8
-            assert max(abs(d['transmitted_energy'] - c.energy_per_antenna) for d in diagnostics) < 1e-8
+            assert max(d['constraint_residual'] for d in diagnostics) < config.ASSERTION_TOLERANCE
+            assert max(d['data_leakage'] for d in diagnostics) < config.ASSERTION_TOLERANCE
+            assert max(abs(d['transmitted_energy'] - c.energy_per_antenna) for d in diagnostics) < config.ASSERTION_TOLERANCE
             coefficients.append(alpha); scales.append(gamma)
             frames.append(dict(method=method, frame=f, replicate=rep, sides=c.sides,
                                auxiliary_energy=sum(d['auxiliary_energy'] for d in diagnostics)))
@@ -79,9 +87,9 @@ def trial(c, operators, rep, key=0, samples=16, steps=12, block=0,
             if native:
                 errors = raw['ebn0_equal_bit_errors']
                 for i, snr in enumerate(c.snr_db):
-                    for n in (0, 1):
-                        streams.append(dict(sides=c.sides, antenna=n + 1, snr_db=snr,
-                            ber=errors[:, i, n].sum() / (c.frames * 4 * dimensions[n])))
+                    for n in config.STREAM_ARRAY_INDICES:
+                        streams.append(dict(sides=c.sides, antenna=n + config.FIRST_ANTENNA_LABEL, snr_db=snr,
+                            ber=errors[:, i, n].sum() / (c.frames * config.BITS_PER_SYMBOL * dimensions[n])))
     return rows, frames, antennas, streams
 
 
@@ -94,7 +102,7 @@ def set_checkpoint_dir(path):
     _CKPT['dir'] = Path(path) if path else None
 
 
-@lru_cache(maxsize=1)
+@lru_cache(maxsize=config.FINGERPRINT_CACHE_SIZE)
 def code_fingerprint():
     """Hash of the computing code (common, data_*, core/). Editing it invalidates checkpoints."""
     h = hashlib.sha1()
@@ -103,11 +111,11 @@ def code_fingerprint():
              *sorted((root / 'core').rglob('*.py'))]
     for f in files:
         h.update(f.name.encode()); h.update(f.read_bytes())
-    return h.hexdigest()[:12]
+    return h.hexdigest()[:config.CODE_FINGERPRINT_LENGTH]
 
 
 def _ckpt_path(label, task):
-    key = hashlib.sha1(repr(task).encode()).hexdigest()[:16]
+    key = hashlib.sha1(repr(task).encode()).hexdigest()[:config.CHECKPOINT_KEY_LENGTH]
     return _CKPT['dir'] / label / f'{code_fingerprint()}_{key}.pkl'
 
 
@@ -148,13 +156,13 @@ def run_parallel(fn, tasks, workers, label=''):
                 pickle.dump(result, fh)
             tmp.replace(f)                             # atomic: no half-written checkpoint
 
-    if workers <= 1 or len(todo) <= 1:
+    if workers <= config.WORKER_MINIMUM or len(todo) <= config.MINIMUM_PARALLEL_TASK_COUNT:
         for i in todo:
             done(i, fn(tasks[i]))
         return out
     with ProcessPoolExecutor(max_workers=min(workers, len(todo))) as pool:
         futures = {pool.submit(fn, tasks[i]): i for i in todo}
-        for k, fut in enumerate(as_completed(futures), 1):
+        for k, fut in enumerate(as_completed(futures), config.PROGRESS_FIRST_TASK):
             done(futures[fut], fut.result())           # re-raises worker exceptions here
             print(f'[{label}] {k}/{len(todo)} tasks done', flush=True)
     return out
@@ -162,14 +170,17 @@ def run_parallel(fn, tasks, workers, label=''):
 
 
 def by_geom(df, g):
-    """Filter a result frame to geometry g = (N, L, Delta)."""
+    """Filter a result frame to geometry g = (N, L, Delta) or SETUPS[g] if g is int."""
+    if isinstance(g, int):
+        _, N, Ks, L, Delta, _ = config.SETUPS[g]
+        g = (N, L, Delta)
     return df[(df.N == g[0]) & (df.L == g[1]) & (df.delta == g[2])]
 
 
 def reduction(frames):
     import pandas as pd
     z = pd.DataFrame(frames).groupby(['replicate', 'method']).auxiliary_energy.mean().unstack()
-    return 100 * (1 - z.designed / z.random)
+    return PERCENT_CONVERSION_FACTOR * (config.RATIO_BASELINE - z.designed / z.random)
 
 
 def ci(values):

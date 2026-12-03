@@ -18,7 +18,7 @@ def set_formats(formats):
 
 
 def figure(out, name, fig, tight=True):
-    """Save one figure in every selected format (raster formats use FIG_DPI)."""
+    """Save one figure in every selected format using the configured resolution."""
     if tight:
         fig.tight_layout()
     for ext in FORMATS:
@@ -26,10 +26,24 @@ def figure(out, name, fig, tight=True):
     plt.close(fig)
 
 
-def panel(ax, data, metric, x='snr_db'):
-    for method in config.COL:
-        q = data[data.method == method].groupby(x)[metric].mean().sort_index()
-        if len(q):
-            ax.plot(q.index, q, '--' if method == 'cosmic' else 'o-', ms=3,
-                    color=config.COL[method], label=config.LABEL[method])
-    ax.grid(alpha=config.GRID_ALPHA)
+def native_series(ax, frame, metric, x='snr_db'):
+    """Draw the shared Native COSMIC reference once per axes."""
+    q = frame[frame.method == 'cosmic'].groupby(x)[metric].mean().sort_index()
+    if len(q):
+        ax.plot(q.index, q, color=config.PLOT_NATIVE_COLOR,
+                linestyle=config.PLOT_NATIVE_LINESTYLE,
+                linewidth=config.PLOT_LINEWIDTH, label=config.LABEL['cosmic'])
+        return True
+    return False
+
+
+def pipeline_tables(data, key):
+    """Yield the selected pipeline result tables, with a legacy-data fallback."""
+    for pipeline in config.PLOT_PIPELINES:
+        nested = data.get(pipeline)
+        if isinstance(nested, dict) and key in nested:
+            yield pipeline, nested[key]
+        elif key in data:
+            yield pipeline, data[key]
+
+

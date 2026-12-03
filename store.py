@@ -13,13 +13,15 @@ import re
 import time
 from pathlib import Path
 
+import config
 import pandas as pd
 
-STAMP_RE = re.compile(r'^(?P<study>[a-z]+)_(?P<key>.+)_(?P<stamp>\d{8}-\d{6})$')
+STAMP_RE = re.compile(
+    rf'^(?P<study>[a-z]+)_(?P<key>.+)_(?P<stamp>\d{{{config.TIMESTAMP_DATE_DIGITS}}}-\d{{{config.TIMESTAMP_TIME_DIGITS}}})$')
 
 
 def new_stamp():
-    return time.strftime('%Y%m%d-%H%M%S')
+    return time.strftime(config.TIMESTAMP_FORMAT)
 
 
 def save(study, data, directory, stamp, meta=None, table_format='csv'):
@@ -36,7 +38,8 @@ def save(study, data, directory, stamp, meta=None, table_format='csv'):
                 pickle.dump(value, f)
     meta = dict(meta or {})
     info = dict(study=study, stamp=stamp, python=platform.python_version(), **meta)
-    (directory / f'{study}_meta_{stamp}.json').write_text(json.dumps(info, indent=2, default=str))
+    (directory / f'{study}_meta_{stamp}.json').write_text(
+        json.dumps(info, indent=config.SAVED_JSON_INDENT, default=str))
     print(f'[{study}] data saved: {directory}/{study}_*_{stamp}.*', flush=True)
 
 
